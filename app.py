@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Garapan Watcher — personal agent for Fly.io Hack-mas 2026.
+
+Lives on a Fly Sprite, watches GitHub PRs/issues through a Sprites
+connector (the GitHub credential stays in the gateway, never on the
+Sprite), remembers everything on the Sprite disk, and serves a
+gloriously tacky Christmas-sweater web UI.
+
+Stdlib only: no pip installs, no model subscription, no token in env.
+
+Config (env):
+  GITHUB_GATEWAY_URL  Sprites connector gateway base, e.g.
+                      http://sprite.internal/v1/gateway/github/<conn_id>
+                      (find it inside the Sprite:
+                       `sprite-env connectors find github`)
+                      If unset, falls back to the public GitHub API
+                      (unauthenticated, read-only) for local demo.
+  WATCH_REPOS         comma-separated owner/repo list
+  WATCH_USER          GitHub user whose authored PRs/issues to watch
+  STATE_DIR           where state.json lives (default ./data)
+  PORT                web UI port (default 8080)
+"""
+import json, os, shutil, urllib.request, urllib.error
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+GATEWAY = os.environ.get("GITHUB_GATEWAY_URL", "").rstrip("/")
+REPOS = [r.strip() for r in os.environ.get("WATCH_REPOS", "").split(",") if r.strip()]
+USER = os.environ.get("WATCH_USER", "Rahadian1702")
+STATE_DIR = Path(os.environ.get("STATE_DIR", "data"))
+STATE_FILE = STATE_DIR / "state.json"
+PORT = int(os.environ.get("PORT", "8080"))
+
+
+def gh(path):
+    """GET a GitHub API path via the connector gateway if configured."""
+    base = GATEWAY or "https://api.github.com"
+    req = urllib.request.Request(base + path, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "garapan-watcher/1.0",
+    })  # deliberately no Authorization header: gateway attaches it
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read().decode())
+
+
+def load_state():
+    if STATE_FILE.exists():
+        return json.loads(STATE_FILE.read_text())
+    return {"items": {}, "events": [], "last_poll": None, "polls": 0}
+
+
+def save_state(state):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2))
+    tmp.replace(STATE_FILE)
+
+
+def fetch_items():
+    """Authored PRs+issues for WATCH_USER, plus open items in WATCH_REPOS."""
+    items = {}
+    queries = [f"/search/issues?q=author:{USER}+is:open&per_page=50",
+               f"/search/issues?q=author:{USER}+is:closed&per_page=20"]
+    for repo in REPOS:
+        queries.append(f"/repos/{repo}/issues?state=all&per_page=50")
+    for q in queries:
+        for it in gh(q).get("items", []) if "search" in q else gh(q):
+            repo = it.get("repository_url", "").split("/repos/")[-1] or "?"
+            key = f"{repo}#{it['number']}"
+            items[key] = {
+                "key": key, "repo": repo, "number": it["number"],
+                "title": it["title"], "state": it["state"],
+                "is_pr": "pull_request" in it,
+                "merged": bool(it.get("pull_request", {}).get("merged_at")),
+                "updated_at": it["updated_at"], "url": it["html_url"],
+                "comments": it.get("comments", 0),
+            }
+    return items
+
+
+def poll():
+    state = load_state()
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    fresh = fetch_items()
+    events = []
+    for key, item in fresh.items():
+        old = state["items"].get(key)
+        if old is None:
+            events.append(f"NEW {'PR' if item['is_pr'] else 'issue'} {key}: {item['title']}")
+        elif old["state"] != item["state"] or old["merged"] != item["merged"]:
+            what = "MERGED" if item["merged"] else item["state"].upper()
+            events.append(f"{what} {key}: {item['title']}")
+        elif old["updated_at"] != item["updated_at"]:
+            events.append(f"UPDATED {key}: {item['title']}")
+    state["items"] = fresh
+    state["events"] = ([{"at": now, "text": e} for e in events]
+                       + state["events"])[:200]
+    state["last_poll"] = now
+    state["polls"] += 1
+    save_state(state)
+    return {"polled_at": now, "items": len(fresh), "changes": events,
+            "via": "sprites-connector-gateway" if GATEWAY else "public-api-fallback"}
+
+
+def checkpoint():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    dest = STATE_DIR / f"checkpoint-{stamp}.json"
+    if STATE_FILE.exists():
+        shutil.copy(STATE_FILE, dest)
+    else:
+        dest.write_text(json.dumps(load_state()))
+    return str(dest)
+
+
+SWEATER = """<!doctype html><title>Garapan Watcher</title>
+<style>
+body{background:repeating-linear-gradient(45deg,#7a0c0c 0 40px,#0c5a2a 40px 80px);
+color:#fff8dc;font-family:'Comic Sans MS',cursive;margin:0;padding:24px}
+.card{background:#fff8dc;color:#333;border:6px dashed #c00;border-radius:18px;
+padding:16px;margin:14px auto;max-width:760px;box-shadow:0 0 24px gold}
+h1{text-align:center;text-shadow:3px 3px #0c5a2a,6px 6px #c00;font-size:44px}
+button{background:#c00;color:#fff;border:4px dotted gold;border-radius:12px;
+padding:10px 18px;font-size:18px;cursor:pointer}
+a{color:#0c5a2a}.merged{color:#7a0c0c;font-weight:bold}
+</style>
+<h1>*~ Garapan Watcher ~*</h1>
+<p style="text-align:center">🎄 personal agent on a Fly Sprite · GitHub via
+Sprites connector (key never touches the Sprite) 🎄</p>
+<div class=card><button onclick="fetch('/api/poll',{method:'POST'})
+.then(r=>r.json()).then(()=>location.reload())">POLL NOW</button>
+<button onclick="fetch('/api/checkpoint',{method:'POST'})
+.then(r=>r.json()).then(d=>alert('checkpoint: '+d.path))">CHECKPOINT</button>
+<p>Last poll: __LAST__ · polls so far: __POLLS__ · watching __N__ items</p></div>
+<div class=card><h2>What changed</h2>__EVENTS__</div>
+<div class=card><h2>Watched PRs &amp; issues</h2>__ITEMS__</div>
+<p style="text-align:center">🧶 knitted with love for Hack-mas 2026 🧶</p>"""
+
+
+def render():
+    s = load_state()
+    ev = "".join(f"<p>{e['at']} — {e['text']}</p>" for e in s["events"][:30]) \
+        or "<p>Nothing yet. Hit POLL NOW.</p>"
+    rows = "".join(
+        f"<p>{'PR' if i['is_pr'] else 'issue'} <a href='{i['url']}'>{i['key']}</a>"
+        f" [{'<span class=merged>merged</span>' if i['merged'] else i['state']}]"
+        f" {i['title']}</p>"
+        for i in sorted(s["items"].values(), key=lambda x: x["updated_at"], reverse=True))
+    return (SWEATER.replace("__LAST__", s["last_poll"] or "never")
+            .replace("__POLLS__", str(s["polls"]))
+            .replace("__N__", str(len(s["items"])))
+            .replace("__EVENTS__", ev)
+            .replace("__ITEMS__", rows or "<p>—</p>"))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, body, ctype="application/json"):
+        data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/api/state":
+            self._send(load_state())
+        elif self.path == "/healthz":
+            self._send({"ok": True, "connector": bool(GATEWAY)})
+        else:
+            self._send(render(), "text/html; charset=utf-8")
+
+    def do_POST(self):
+        try:
+            if self.path == "/api/poll":
+                self._send(poll())
+            elif self.path == "/api/checkpoint":
+                self._send({"path": checkpoint()})
+            else:
+                self._send({"error": "not found"})
+        except urllib.error.URLError as e:
+            self._send({"error": f"github unreachable: {e}"})
+
+    def log_message(self, *a):
+        pass
+
+
+if __name__ == "__main__":
+    print(f"Garapan Watcher on :{PORT} "
+          f"({'connector gateway' if GATEWAY else 'public API fallback'})")
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
