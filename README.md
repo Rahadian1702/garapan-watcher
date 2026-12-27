@@ -13,9 +13,14 @@ Ugliest Sweater Award.
 
 - Polls authored PRs/issues (plus any repos in `WATCH_REPOS`) via the
   connector gateway; detects new / merged / closed / updated items.
-- Keeps a persistent change digest (`state.json` on the Sprite disk).
-- Sweater UI: status, timeline, **POLL NOW**, **CHECKPOINT** (state
-  snapshot for restore demos).
+  Optional background auto-poll (`POLL_INTERVAL_SECONDS`, e.g. 21600).
+- Keeps a persistent change digest (`state.json` on the Sprite disk),
+  grouped by day at `/api/digest` and in the UI.
+- Sweater UI: status, daily digest, timeline, **POLL NOW**,
+  **CHECKPOINT** + **RESTORE** (snapshot the state, wipe it, bring it
+  back — sleep/wake memory demo).
+- Offline tests: `python3 test_app.py` (diff, checkpoint/restore,
+  digest, HTML escaping).
 - Stdlib-only Python: no installs, no model subscription, no token in env.
 
 ## Run on a Sprite

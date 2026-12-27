@@ -19,8 +19,10 @@ Config (env):
   WATCH_USER          GitHub user whose authored PRs/issues to watch
   STATE_DIR           where state.json lives (default ./data)
   PORT                web UI port (default 8080)
+  POLL_INTERVAL_SECONDS  background auto-poll interval, 0 = off (default 0;
+                      on the Sprite use e.g. 21600 = every 6 hours)
 """
-import json, os, shutil, urllib.request, urllib.error
+import html, json, os, shutil, threading, time, urllib.request, urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,6 +33,7 @@ USER = os.environ.get("WATCH_USER", "Rahadian1702")
 STATE_DIR = Path(os.environ.get("STATE_DIR", "data"))
 STATE_FILE = STATE_DIR / "state.json"
 PORT = int(os.environ.get("PORT", "8080"))
+POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL_SECONDS", "0"))
 
 
 def gh(path):
@@ -79,13 +82,11 @@ def fetch_items():
     return items
 
 
-def poll():
-    state = load_state()
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    fresh = fetch_items()
+def diff_events(old_items, fresh):
+    """Pure diff: what changed between the remembered items and fresh ones."""
     events = []
     for key, item in fresh.items():
-        old = state["items"].get(key)
+        old = old_items.get(key)
         if old is None:
             events.append(f"NEW {'PR' if item['is_pr'] else 'issue'} {key}: {item['title']}")
         elif old["state"] != item["state"] or old["merged"] != item["merged"]:
@@ -93,6 +94,14 @@ def poll():
             events.append(f"{what} {key}: {item['title']}")
         elif old["updated_at"] != item["updated_at"]:
             events.append(f"UPDATED {key}: {item['title']}")
+    return events
+
+
+def poll():
+    state = load_state()
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    fresh = fetch_items()
+    events = diff_events(state["items"], fresh)
     state["items"] = fresh
     state["events"] = ([{"at": now, "text": e} for e in events]
                        + state["events"])[:200]
@@ -114,6 +123,27 @@ def checkpoint():
     return str(dest)
 
 
+def restore():
+    """Restore state.json from the newest checkpoint (demo: sleep, wake, remember)."""
+    checkpoints = sorted(STATE_DIR.glob("checkpoint-*.json"))
+    if not checkpoints:
+        return {"restored": None, "error": "no checkpoint yet"}
+    latest = checkpoints[-1]
+    state = json.loads(latest.read_text())  # validate before overwriting
+    save_state(state)
+    return {"restored": str(latest), "items": len(state.get("items", {})),
+            "events": len(state.get("events", []))}
+
+
+def digest():
+    """Daily digest: change events grouped by UTC date, newest day first."""
+    days = {}
+    for e in load_state()["events"]:
+        days.setdefault(e["at"][:10], []).append(e["text"])
+    return [{"date": d, "count": len(texts), "changes": texts}
+            for d, texts in sorted(days.items(), reverse=True)]
+
+
 SWEATER = """<!doctype html><title>Garapan Watcher</title>
 <style>
 body{background:repeating-linear-gradient(45deg,#7a0c0c 0 40px,#0c5a2a 40px 80px);
@@ -132,7 +162,11 @@ Sprites connector (key never touches the Sprite) 🎄</p>
 .then(r=>r.json()).then(()=>location.reload())">POLL NOW</button>
 <button onclick="fetch('/api/checkpoint',{method:'POST'})
 .then(r=>r.json()).then(d=>alert('checkpoint: '+d.path))">CHECKPOINT</button>
+<button onclick="fetch('/api/restore',{method:'POST'})
+.then(r=>r.json()).then(d=>alert('restored: '+(d.restored||d.error)))
+.then(()=>location.reload())">RESTORE</button>
 <p>Last poll: __LAST__ · polls so far: __POLLS__ · watching __N__ items</p></div>
+<div class=card><h2>Daily digest</h2>__DIGEST__</div>
 <div class=card><h2>What changed</h2>__EVENTS__</div>
 <div class=card><h2>Watched PRs &amp; issues</h2>__ITEMS__</div>
 <p style="text-align:center">🧶 knitted with love for Hack-mas 2026 🧶</p>"""
@@ -140,16 +174,22 @@ Sprites connector (key never touches the Sprite) 🎄</p>
 
 def render():
     s = load_state()
-    ev = "".join(f"<p>{e['at']} — {e['text']}</p>" for e in s["events"][:30]) \
+    esc = html.escape
+    ev = "".join(f"<p>{esc(e['at'])} — {esc(e['text'])}</p>" for e in s["events"][:30]) \
         or "<p>Nothing yet. Hit POLL NOW.</p>"
+    dg = "".join(
+        f"<p><b>{esc(d['date'])}</b> — {d['count']} change(s)</p>"
+        + "".join(f"<p>· {esc(t)}</p>" for t in d["changes"][:10])
+        for d in digest()[:7]) or "<p>No digest yet.</p>"
     rows = "".join(
-        f"<p>{'PR' if i['is_pr'] else 'issue'} <a href='{i['url']}'>{i['key']}</a>"
-        f" [{'<span class=merged>merged</span>' if i['merged'] else i['state']}]"
-        f" {i['title']}</p>"
+        f"<p>{'PR' if i['is_pr'] else 'issue'} <a href='{esc(i['url'], quote=True)}'>{esc(i['key'])}</a>"
+        f" [{'<span class=merged>merged</span>' if i['merged'] else esc(i['state'])}]"
+        f" {esc(i['title'])}</p>"
         for i in sorted(s["items"].values(), key=lambda x: x["updated_at"], reverse=True))
     return (SWEATER.replace("__LAST__", s["last_poll"] or "never")
             .replace("__POLLS__", str(s["polls"]))
             .replace("__N__", str(len(s["items"])))
+            .replace("__DIGEST__", dg)
             .replace("__EVENTS__", ev)
             .replace("__ITEMS__", rows or "<p>—</p>"))
 
@@ -166,6 +206,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/state":
             self._send(load_state())
+        elif self.path == "/api/digest":
+            self._send(digest())
         elif self.path == "/healthz":
             self._send({"ok": True, "connector": bool(GATEWAY)})
         else:
@@ -177,6 +219,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(poll())
             elif self.path == "/api/checkpoint":
                 self._send({"path": checkpoint()})
+            elif self.path == "/api/restore":
+                self._send(restore())
             else:
                 self._send({"error": "not found"})
         except urllib.error.URLError as e:
@@ -186,7 +230,19 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def _auto_poll():
+    while True:
+        time.sleep(POLL_INTERVAL)
+        try:
+            print("auto-poll:", poll())
+        except Exception as e:  # keep the agent alive on transient failures
+            print("auto-poll failed:", e)
+
+
 if __name__ == "__main__":
     print(f"Garapan Watcher on :{PORT} "
           f"({'connector gateway' if GATEWAY else 'public API fallback'})")
+    if POLL_INTERVAL > 0:
+        threading.Thread(target=_auto_poll, daemon=True).start()
+        print(f"auto-poll every {POLL_INTERVAL}s")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
