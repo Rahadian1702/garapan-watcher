@@ -16,7 +16,7 @@ Ugliest Sweater Award.
   Optional background auto-poll (`POLL_INTERVAL_SECONDS`, e.g. 21600).
 - Keeps a persistent change digest (`state.json` on the Sprite disk),
   grouped by day at `/api/digest` and in the UI.
-- Sweater UI: status, daily digest, timeline, **POLL NOW**,
+- Sweater UI: scoreboard (open/merged/closed, stalest open), blinking lights, daily digest, timeline, **POLL NOW**,
   **CHECKPOINT** + **RESTORE** (snapshot the state, wipe it, bring it
   back — sleep/wake memory demo).
 - Offline tests: `python3 test_app.py` (diff, checkpoint/restore,

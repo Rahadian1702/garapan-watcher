@@ -144,6 +144,21 @@ def digest():
             for d, texts in sorted(days.items(), reverse=True)]
 
 
+def stats():
+    """Scoreboard: counts by state, repos watched, stalest open items."""
+    items = list(load_state()["items"].values())
+    open_items = [i for i in items if i["state"] == "open"]
+    return {
+        "total": len(items),
+        "open": len(open_items),
+        "merged": sum(1 for i in items if i["merged"]),
+        "closed": sum(1 for i in items if i["state"] == "closed" and not i["merged"]),
+        "repos": sorted({i["repo"] for i in items}),
+        "stalest_open": [i["key"] for i in
+                         sorted(open_items, key=lambda x: x["updated_at"])[:5]],
+    }
+
+
 SWEATER = """<!doctype html><title>Garapan Watcher</title>
 <style>
 body{background:repeating-linear-gradient(45deg,#7a0c0c 0 40px,#0c5a2a 40px 80px);
@@ -154,6 +169,10 @@ h1{text-align:center;text-shadow:3px 3px #0c5a2a,6px 6px #c00;font-size:44px}
 button{background:#c00;color:#fff;border:4px dotted gold;border-radius:12px;
 padding:10px 18px;font-size:18px;cursor:pointer}
 a{color:#0c5a2a}.merged{color:#7a0c0c;font-weight:bold}
+.lights{text-align:center;font-size:26px;letter-spacing:8px}
+.lights span{animation:blink 1s infinite alternate}
+.lights span:nth-child(2n){animation-delay:.5s}
+@keyframes blink{from{opacity:.25}to{opacity:1}}
 </style>
 <h1>*~ Garapan Watcher ~*</h1>
 <p style="text-align:center">🎄 personal agent on a Fly Sprite · GitHub via
@@ -166,6 +185,8 @@ Sprites connector (key never touches the Sprite) 🎄</p>
 .then(r=>r.json()).then(d=>alert('restored: '+(d.restored||d.error)))
 .then(()=>location.reload())">RESTORE</button>
 <p>Last poll: __LAST__ · polls so far: __POLLS__ · watching __N__ items</p></div>
+<p class=lights><span>🔴</span><span>🟡</span><span>🟢</span><span>🔵</span><span>🟣</span></p>
+<div class=card><h2>Scoreboard</h2>__STATS__</div>
 <div class=card><h2>Daily digest</h2>__DIGEST__</div>
 <div class=card><h2>What changed</h2>__EVENTS__</div>
 <div class=card><h2>Watched PRs &amp; issues</h2>__ITEMS__</div>
@@ -186,7 +207,14 @@ def render():
         f" [{'<span class=merged>merged</span>' if i['merged'] else esc(i['state'])}]"
         f" {esc(i['title'])}</p>"
         for i in sorted(s["items"].values(), key=lambda x: x["updated_at"], reverse=True))
-    return (SWEATER.replace("__LAST__", s["last_poll"] or "never")
+    st = stats()
+    stale = "".join(f"<p>🐌 {esc(k)}</p>" for k in st["stalest_open"]) or "<p>—</p>"
+    stats_html = (f"<p>🎁 {st['total']} watched · 🟢 {st['open']} open · "
+                  f"🎉 {st['merged']} merged · 🧦 {st['closed']} closed "
+                  f"· {len(st['repos'])} repos</p>"
+                  f"<p><b>Stalest open (needs love):</b></p>{stale}")
+    return (SWEATER.replace("__STATS__", stats_html)
+            .replace("__LAST__", s["last_poll"] or "never")
             .replace("__POLLS__", str(s["polls"]))
             .replace("__N__", str(len(s["items"])))
             .replace("__DIGEST__", dg)
@@ -206,6 +234,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/state":
             self._send(load_state())
+        elif self.path == "/api/stats":
+            self._send(stats())
         elif self.path == "/api/digest":
             self._send(digest())
         elif self.path == "/healthz":

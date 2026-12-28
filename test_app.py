@@ -50,4 +50,10 @@ assert "<script>alert(1)</script>" not in page
 assert "&lt;script&gt;" in page
 assert "Daily digest" in page and "RESTORE" in page
 
+# stats scoreboard
+st = app.stats()
+assert st["total"] == 5 and st["merged"] == 1 and st["closed"] == 1, st
+assert st["open"] == 3 and st["repos"] == ["o/r"], st
+assert "Scoreboard" in app.render()
+
 print("all tests passed")
