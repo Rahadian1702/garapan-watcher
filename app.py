@@ -156,11 +156,45 @@ def stats():
         "repos": sorted({i["repo"] for i in items}),
         "stalest_open": [i["key"] for i in
                          sorted(open_items, key=lambda x: x["updated_at"])[:5]],
+        # open items with discussion are the ones a human should look at first
+        "needs_attention": [i["key"] for i in sorted(
+            (i for i in open_items if i.get("comments", 0) > 0),
+            key=lambda x: x["updated_at"], reverse=True)[:5]],
     }
 
 
-SWEATER = """<!doctype html><title>Garapan Watcher</title>
+def digest_markdown():
+    """Shareable Markdown digest (paste into a post / submission notes)."""
+    st, state = stats(), load_state()
+    lines = ["# 🎄 Garapan Watcher — daily digest", "",
+             f"Watching {st['total']} PRs/issues across {len(st['repos'])} repos "
+             f"({st['open']} open · {st['merged']} merged · {st['closed']} closed). "
+             f"Last poll: {state['last_poll'] or 'never'} "
+             f"({state['polls']} polls so far).", ""]
+    for day in digest()[:7]:
+        lines += [f"## {day['date']} — {day['count']} change(s)", ""]
+        lines += [f"- {t}" for t in day["changes"]]
+        lines.append("")
+    lines.append("_Personal agent on a Fly Sprite; GitHub via Sprites "
+                 "connector gateway — the key never enters the Sprite._")
+    return "\n".join(lines)
+
+
+def checkpoints():
+    return [p.name for p in sorted(STATE_DIR.glob("checkpoint-*.json"))]
+
+
+SWEATER = """<!doctype html><title>Garapan Watcher 🎄</title>
+<meta name="description" content="Personal agent on a Fly Sprite watching GitHub PRs/issues through a Sprites connector — key never touches the Sprite.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎄</text></svg>">
 <style>
+.snow{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:9}
+.snow i{position:absolute;top:-40px;font-style:normal;animation:fall linear infinite}
+@keyframes fall{to{transform:translateY(110vh) rotate(360deg)}}
+.marquee{background:gold;color:#7a0c0c;font-weight:bold;overflow:hidden;white-space:nowrap;
+border:4px dotted #c00;border-radius:10px;padding:6px;margin:14px auto;max-width:760px}
+.marquee div{display:inline-block;animation:slide 18s linear infinite}
+@keyframes slide{from{transform:translateX(100%)}to{transform:translateX(-100%)}}
 body{background:repeating-linear-gradient(45deg,#7a0c0c 0 40px,#0c5a2a 40px 80px);
 color:#fff8dc;font-family:'Comic Sans MS',cursive;margin:0;padding:24px}
 .card{background:#fff8dc;color:#333;border:6px dashed #c00;border-radius:18px;
@@ -174,7 +208,9 @@ a{color:#0c5a2a}.merged{color:#7a0c0c;font-weight:bold}
 .lights span:nth-child(2n){animation-delay:.5s}
 @keyframes blink{from{opacity:.25}to{opacity:1}}
 </style>
+<div class=snow aria-hidden=true>__SNOW__</div>
 <h1>*~ Garapan Watcher ~*</h1>
+<div class=marquee><div>🎅 NOW WATCHING YOUR PRS FROM A FLY SPRITE 🎄 GITHUB KEY STAYS IN THE GATEWAY 🧶 UGLIEST SWEATER, PRETTIEST DIGEST 🎁</div></div>
 <p style="text-align:center">🎄 personal agent on a Fly Sprite · GitHub via
 Sprites connector (key never touches the Sprite) 🎄</p>
 <div class=card><button onclick="fetch('/api/poll',{method:'POST'})
@@ -209,11 +245,20 @@ def render():
         for i in sorted(s["items"].values(), key=lambda x: x["updated_at"], reverse=True))
     st = stats()
     stale = "".join(f"<p>🐌 {esc(k)}</p>" for k in st["stalest_open"]) or "<p>—</p>"
+    attn = "".join(f"<p>🔔 {esc(k)}</p>" for k in st["needs_attention"]) \
+        or "<p>— quiet, all good 🎄</p>"
     stats_html = (f"<p>🎁 {st['total']} watched · 🟢 {st['open']} open · "
                   f"🎉 {st['merged']} merged · 🧦 {st['closed']} closed "
                   f"· {len(st['repos'])} repos</p>"
-                  f"<p><b>Stalest open (needs love):</b></p>{stale}")
-    return (SWEATER.replace("__STATS__", stats_html)
+                  f"<p><b>Needs attention (open, with discussion):</b></p>{attn}"
+                  f"<p><b>Stalest open (needs love):</b></p>{stale}"
+                  f"<p><a href='/api/digest.md'>📋 shareable digest (Markdown)</a></p>")
+    snow = "".join(
+        f"<i style='left:{(n * 37) % 100}%;font-size:{14 + n % 3 * 8}px;"
+        f"animation-duration:{7 + n % 5 * 2}s;animation-delay:-{n % 7}s'>❄️</i>"
+        for n in range(24))
+    return (SWEATER.replace("__SNOW__", snow)
+            .replace("__STATS__", stats_html)
             .replace("__LAST__", s["last_poll"] or "never")
             .replace("__POLLS__", str(s["polls"]))
             .replace("__N__", str(len(s["items"])))
@@ -238,6 +283,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(stats())
         elif self.path == "/api/digest":
             self._send(digest())
+        elif self.path == "/api/digest.md":
+            self._send(digest_markdown(), "text/markdown; charset=utf-8")
+        elif self.path == "/api/checkpoints":
+            self._send({"checkpoints": checkpoints()})
         elif self.path == "/healthz":
             self._send({"ok": True, "connector": bool(GATEWAY)})
         else:

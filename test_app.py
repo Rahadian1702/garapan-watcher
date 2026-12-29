@@ -56,4 +56,15 @@ assert st["total"] == 5 and st["merged"] == 1 and st["closed"] == 1, st
 assert st["open"] == 3 and st["repos"] == ["o/r"], st
 assert "Scoreboard" in app.render()
 
+# shareable markdown digest + attention list + checkpoint listing
+state["items"]["o/r#3"]["comments"] = 4
+app.save_state(state)
+md = app.digest_markdown()
+assert md.startswith("# 🎄 Garapan Watcher"), md[:60]
+assert "2026-12-27" in md and "MERGED o/r#1" in md, md
+assert app.stats()["needs_attention"] == ["o/r#3"], app.stats()
+assert app.checkpoints() and app.checkpoints()[0].startswith("checkpoint-")
+page = app.render()
+assert "Needs attention" in page and "/api/digest.md" in page and "❄️" in page
+
 print("all tests passed")
