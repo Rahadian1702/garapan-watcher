@@ -19,6 +19,8 @@ Ugliest Sweater Award.
 - Shareable Markdown digest at `/api/digest.md`; checkpoint list at
   `/api/checkpoints`; scoreboard also flags open items with discussion
   ("needs attention").
+- One-paragraph agent brief at `/api/brief` (also a card in the UI),
+  plus a "For the judges" card explaining the Sprite + connector setup.
 - Sweater UI: scoreboard (open/merged/closed, needs-attention, stalest open), blinking lights, falling snow, a marquee, daily digest, timeline, **POLL NOW**,
   **CHECKPOINT** + **RESTORE** (snapshot the state, wipe it, bring it
   back — sleep/wake memory demo).

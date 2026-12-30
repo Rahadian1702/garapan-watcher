@@ -67,4 +67,11 @@ assert app.checkpoints() and app.checkpoints()[0].startswith("checkpoint-")
 page = app.render()
 assert "Needs attention" in page and "/api/digest.md" in page and "❄️" in page
 
+# agent brief + judge card
+brief = app.agent_brief()
+assert brief["watch_user"] == app.USER and "Watching 5" in brief["brief"], brief
+assert brief["checkpoints"] >= 1 and brief["stats"]["total"] == 5, brief
+page = app.render()
+assert "Agent brief" in page and "For the judges" in page and "/api/brief" in page
+
 print("all tests passed")

@@ -184,6 +184,25 @@ def checkpoints():
     return [p.name for p in sorted(STATE_DIR.glob("checkpoint-*.json"))]
 
 
+STARTED_AT = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def agent_brief():
+    """One-paragraph brief a human (or a Hack-mas judge) can read in 10s."""
+    st, state = stats(), load_state()
+    attn = ", ".join(st["needs_attention"]) or "nothing urgent"
+    stale = st["stalest_open"][0] if st["stalest_open"] else "none"
+    text = (f"Watching {st['total']} PRs/issues for {USER} across "
+            f"{len(st['repos'])} repos: {st['open']} open, {st['merged']} "
+            f"merged, {st['closed']} closed. Needs attention: {attn}. "
+            f"Stalest open: {stale}. Last poll {state['last_poll'] or 'never'} "
+            f"({state['polls']} polls remembered on this Sprite's disk).")
+    return {"brief": text, "watch_user": USER,
+            "via": "sprites-connector-gateway" if GATEWAY else "public-api-fallback",
+            "connector": bool(GATEWAY), "started_at": STARTED_AT,
+            "checkpoints": len(checkpoints()), "stats": st}
+
+
 SWEATER = """<!doctype html><title>Garapan Watcher 🎄</title>
 <meta name="description" content="Personal agent on a Fly Sprite watching GitHub PRs/issues through a Sprites connector — key never touches the Sprite.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎄</text></svg>">
@@ -222,7 +241,14 @@ Sprites connector (key never touches the Sprite) 🎄</p>
 .then(()=>location.reload())">RESTORE</button>
 <p>Last poll: __LAST__ · polls so far: __POLLS__ · watching __N__ items</p></div>
 <p class=lights><span>🔴</span><span>🟡</span><span>🟢</span><span>🔵</span><span>🟣</span></p>
+<div class=card><h2>🧑‍🎄 Agent brief</h2>__BRIEF__</div>
 <div class=card><h2>Scoreboard</h2>__STATS__</div>
+<div class=card><h2>🎁 For the judges</h2><p>This agent lives on a Fly
+Sprite and calls GitHub only through a Sprites connector gateway — no
+GitHub token exists on the Sprite. Its memory is a file on the Sprite
+disk: checkpoint it, wipe it, restore it, it still remembers. Endpoints:
+<a href='/api/brief'>/api/brief</a> · <a href='/api/digest.md'>/api/digest.md</a>
+· <a href='/api/stats'>/api/stats</a> · <a href='/healthz'>/healthz</a></p></div>
 <div class=card><h2>Daily digest</h2>__DIGEST__</div>
 <div class=card><h2>What changed</h2>__EVENTS__</div>
 <div class=card><h2>Watched PRs &amp; issues</h2>__ITEMS__</div>
@@ -257,7 +283,9 @@ def render():
         f"<i style='left:{(n * 37) % 100}%;font-size:{14 + n % 3 * 8}px;"
         f"animation-duration:{7 + n % 5 * 2}s;animation-delay:-{n % 7}s'>❄️</i>"
         for n in range(24))
+    brief_html = f"<p>{esc(agent_brief()['brief'])}</p>"
     return (SWEATER.replace("__SNOW__", snow)
+            .replace("__BRIEF__", brief_html)
             .replace("__STATS__", stats_html)
             .replace("__LAST__", s["last_poll"] or "never")
             .replace("__POLLS__", str(s["polls"]))
@@ -287,6 +315,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(digest_markdown(), "text/markdown; charset=utf-8")
         elif self.path == "/api/checkpoints":
             self._send({"checkpoints": checkpoints()})
+        elif self.path == "/api/brief":
+            self._send(agent_brief())
         elif self.path == "/healthz":
             self._send({"ok": True, "connector": bool(GATEWAY)})
         else:
